@@ -75,7 +75,8 @@ class AuthController extends Controller
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => $user->email,
-                'role' => $user->role, // Ensure this exists in your Migration
+                'role' => $user->role,
+                'sector'=>$user->sector,
                 'avatar' => $user->avatar, // This prevents the 'undefined avatar' crash
                 'phone' => $user->phone,
             ],

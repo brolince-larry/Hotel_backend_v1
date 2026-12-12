@@ -14,225 +14,289 @@ use Illuminate\Support\Str;
 
 class FoodController extends Controller
 {
-    public function __construct(
-        protected RecommendationService $recommendationService,
-        protected FoodCategorizationService $categorizationService
-    ) {}
+    protected array $foodSelect = [
+        'id', 'name', 'slug', 'price', 'original_price',
+        'image_path', 'category_id', 'is_available',
+        'stock_quantity', 'weekly_popularity', 'description'
+    ];
 
-    /** List foods */
+    public function __construct(
+        protected RecommendationService     $recommendationService,
+        protected FoodCategorizationService $categorizationService
+    )
+    {
+    }
+
     public function index(Request $request)
     {
-        $query = Food::available()
-            ->select('id','name','price','image_path','category_id')
-            ->with('category');
+        $query = Food::query()
+            ->select($this->foodSelect)
+            ->with('category:id,name,slug')
+            ->where('is_available', true);
 
-        // Category filter
-        if ($request->category) {
-            $query->whereHas('category', function ($q) use ($request) {
-                $q->where('slug', $request->category);
-            });
-        }
-
-        // Search filter
-        if ($request->search) {
+        if ($request->filled('search')) {
             $term = $request->search;
 
-            $query->where(function ($q) use ($term) {
-                $q->where('name', 'LIKE', "%{$term}%")
-                    ->orWhere('description', 'LIKE', "%{$term}%")
-                    ->orWhereHas('category', function ($cat) use ($term) {
-                        $cat->where('name', 'LIKE', "%{$term}%");
-                    });
+            if (strlen($term) < 3) {
+                return response()->json([
+                    'current_page' => 1,
+                    'data' => [],
+                    'total' => 0
+                ]);
+            }
+
+            $query->where(function ($sub) use ($term) {
+                $sub->where('name', 'LIKE', "%{$term}%")
+                    ->orWhere('description', 'LIKE', "%{$term}%");
             });
+
+            return $query->latest()->paginate(24);
         }
 
-        return $query->latest()->paginate(20);
+        $query->when($request->filled('category') && $request->category !== 'all', function ($q) use ($request) {
+            return $q->whereHas('category', function ($cat) {
+                $cat->where('slug', $request->category);
+            });
+        });
+
+        return $query->latest()->paginate(24);
     }
 
-    /** Foods by category (id OR slug) */
-    public function byCategory($category)
-    {
-
-        $category = Category::where('id', $category)
-            ->orWhere('slug', $category)
-            ->firstOrFail();
-
-        if (!$category){
-            return response()->json([
-                'data'=>[],
-                'message' => 'Category not found'
-            ]);
-        }
-
-        return Food::available()
-            ->where('category_id', $category->id)
-            ->select('id','name','price','image_path','category_id')
-            ->with('category')
-            ->paginate(20);
-    }
-
-    /** Trending foods */
-    public function trending()
-    {
-        return $this->recommendationService->trending(12);
-    }
-
-    /** Show single food + recommendations */
-    public function show($id)
-    {
-        $food = Food::with(['category','ingredients'])
-            ->findOrFail($id);
-
-        return [
-            'food' => $food,
-            'similar' => $this->recommendationService->forFood($food, 5),
-            'upsell' => $this->recommendationService->upsell(4),
-        ];
-    }
-
-    /** Search foods */
-    public function searchFoods(Request $request)
-    {
-        $request->validate([
-            'query' => 'required|string|min:1'
-        ]);
-
-        $term = $request->input('query');
-
-        return Food::available()
-            ->select('id','name','price','image_path','category_id')
-            ->with('category')
-            ->whereFullText(['name','description'], $term)
-            ->limit(20)
-            ->get();
-    }
-
-    /** Similar foods */
-    public function similar($id)
-    {
-        $food = Food::with('ingredients')->findOrFail($id);
-
-        return $this->recommendationService->forFood($food, 5);
-    }
-
-    /** Create food */
     public function foods(Request $request)
     {
-        $query = $request->query('query');
+        try {
+            $query = Food::with('category');
 
-        return Cache::remember("inventory_search_{$query}_page_" . $request->get('page', 1), 600, function() use ($query) {
-            return Food::query()
-                ->with('category:id,name')
-                // Search Logic: Name OR Category Name
-                ->when($query, function ($q) use ($query) {
-                    $q->where(function($sub) use ($query) {
-                        $sub->where('name', 'LIKE', "%{$query}%")
-                            ->orWhereHas('category', function($cat) use ($query) {
-                                $cat->where('name', 'LIKE', "%{$query}%");
-                            });
-                    });
-                })
-                ->select('id', 'name', 'category_id', 'price', 'original_price', 'stock_quantity', 'image_path')
-                ->orderBy('stock_quantity', 'asc')
-                ->paginate(20);
-        });
+            // 1. Wrap search in a grouped where clause to prevent it from
+            // interfering with other filters like 'status'
+            if ($request->filled('query')) {
+                $searchTerm = $request->query('query');
+                $query->where(function($q) use ($searchTerm) {
+                    $q->where('name', 'LIKE', "%{$searchTerm}%")
+                        ->orWhereHas('category', function ($catQuery) use ($searchTerm) {
+                            $catQuery->where('name', 'LIKE', "%{$searchTerm}%");
+                        });
+                });
+            }
+
+            // 2. Handle Availability Filter
+            if ($request->filled('status')) {
+                if ($request->status === 'available') {
+                    $query->where('is_available', true);
+                } elseif ($request->status === 'out_of_stock') {
+                    $query->where('is_available', false);
+                }
+            }
+
+            // 3. Paginate and append query strings to the pagination links
+            // This ensures that when you click page 2, the 'query' and 'status' stay in the URL
+            $foods = $query->latest()->paginate(10)->withQueryString();
+
+            return response()->json([
+                'success' => true,
+                'data' => $foods->items(),
+                'meta' => [
+                    'current_page' => $foods->currentPage(),
+                    'last_page' => $foods->lastPage(),
+                    'total' => $foods->total(),
+                    'per_page' => $foods->perPage(),
+                    'next_page_url' => $foods->nextPageUrl(),
+                    'prev_page_url' => $foods->previousPageUrl(),
+                ]
+            ], 200);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Error fetching inventory',
+                'error' => $e->getMessage()
+            ], 500);
+        }
     }
 
-    /** * Create New Food
-     * This matches: POST /api/admin/foods
-     */
+public
+function byCategory($idOrSlug)
+{
+    $category = Category::where('id', $idOrSlug)
+        ->orWhere('slug', $idOrSlug)
+        ->firstOrFail();
+
+    return Food::where('category_id', $category->id)
+        ->select($this->foodSelect)
+        ->with('category:id,name,slug')
+        ->where('is_available', true)
+        ->latest()
+        ->paginate(24);
+}
+
+public
+function searchFoods(Request $request)
+{
+    $term = $request->query('query');
+
+    if (!$term || strlen($term) < 2) {
+        return response()->json([]);
+    }
+    return Food::select($this->foodSelect)
+        ->with('category:id,name,slug')
+        ->where('is_available', true)
+        ->where(function ($q) use ($term) {
+            $q->where('name', 'LIKE', "%{$term}%")
+                ->orWhere('description', 'LIKE', "%{$term}%");
+        })
+        ->limit(10)
+        ->get();
+}
+
+public
+function trending()
+{
+    return Cache::remember('foods_trending', 600, function () {
+        return Food::select($this->foodSelect)
+            ->where('is_available', true)
+            ->where('weekly_popularity', '>', 0)
+            ->orderBy('weekly_popularity', 'desc')
+            ->limit(12)
+            ->get();
+    });
+}
+
+public
+function similar($id)
+{
+    $food = Food::findOrFail($id);
+
+    return Food::select($this->foodSelect)
+        ->where('category_id', $food->category_id)
+        ->where('id', '!=', $food->id)
+        ->where('is_available', true)
+        ->limit(5)
+        ->get();
+}
+
+public
+function lowStock()
+{
+    return Food::select('id', 'name', 'stock_quantity', 'image_path')
+        ->where('stock_quantity', '<', 10)
+        ->orderBy('stock_quantity', 'asc')
+        ->get();
+}
+
+public
+function show($id)
+{
+    $food = Food::with(['category', 'ingredients'])->findOrFail($id);
+    $food->increment('weekly_popularity');
+
+    return response()->json([
+        'food' => $food,
+        'similar' => $this->similar($id),
+        'upsell' => $this->recommendationService->upsell(4),
+    ]);
+}
     public function store(Request $request)
     {
-        $validated = $request->validate([
+        $rules = [
             'name' => 'required|string|max:255',
+            'category_id' => 'nullable|exists:categories,id',
             'price' => 'required|numeric|min:0',
             'original_price' => 'nullable|numeric|min:0',
             'stock_quantity' => 'required|integer|min:0',
             'description' => 'nullable|string',
             'is_available' => 'boolean',
-            'image' => 'nullable|image|mimes:jpg,jpeg,png|max:2048'
-        ]);
+            // Added heic and heif for iPhone support
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,webp,heic,heif|max:2048',
+        ];
 
-        // Generate slug and default availability
-        $validated['slug'] = Str::slug($validated['name']);
+        $messages = [
+            'image.max' => 'The image is too large (Max 2MB). For iPhone photos, try reducing the quality or using WebP.',
+            'image.mimes' => 'Unsupported format. We support JPG, PNG, WebP, and iPhone HEIC/HEIF.',
+        ];
+
+        $validated = $request->validate($rules, $messages);
 
         if ($request->hasFile('image')) {
             $path = $request->file('image')->store('foods', 'public');
-            $validated['image_path'] = asset('storage/' . $path);
+            $validated['image_path'] = Storage::url($path);
         }
+
+        $validated['slug'] = Str::slug($validated['name']) . '-' . rand(100, 999);
 
         $food = Food::create($validated);
 
-        // Run your auto-categorization service
-        $this->categorizationService->categorize($food);
+        if (!$request->filled('category_id')) {
+            $this->categorizationService->categorize($food);
+        }
 
-        Cache::flush();
-
-        return response()->json($food->fresh()->load('category'), 201);
+        return response()->json([
+            'success' => true,
+            'data' => $food->load('category')
+        ], 201);
     }
-
-
     public function update(Request $request, $id)
     {
         $food = Food::findOrFail($id);
 
-        $validated = $request->validate([
+        $rules = [
             'name' => 'sometimes|string|max:255',
+            'category_id' => 'sometimes|nullable|exists:categories,id',
             'price' => 'sometimes|numeric|min:0',
             'original_price' => 'nullable|numeric|min:0',
             'stock_quantity' => 'sometimes|integer|min:0',
             'description' => 'nullable|string',
-            'is_available' => 'sometimes|boolean',
-            'image' => 'nullable|image|mimes:jpg,jpeg,png|max:2048'
-        ]);
+            'is_available' => 'boolean',
+            // Added heic and heif for iPhone support
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,webp,heic,heif|max:2048',
+        ];
 
-        if ($request->has('name')) {
-            $validated['slug'] = Str::slug($request->name);
-        }
+        $messages = [
+            'image.max' => 'The image is too large (Max 2MB).',
+            'image.mimes' => 'Please upload a standard image or an iPhone photo (HEIC).',
+        ];
+
+        $validated = $request->validate($rules, $messages);
 
         if ($request->hasFile('image')) {
-            if ($food->image_path) {
-                // Extract the relative path to delete from disk
-                $oldPath = str_replace(asset('storage/'), '', $food->image_path);
+            // Delete old image if it exists
+            if ($food->image_path && !str_contains($food->image_path, 'placeholder')) {
+                $oldPath = str_replace('/storage/', '', $food->image_path);
                 Storage::disk('public')->delete($oldPath);
             }
+
             $path = $request->file('image')->store('foods', 'public');
-            $validated['image_path'] = asset('storage/' . $path);
+            $validated['image_path'] = Storage::url($path);
         }
 
         $food->update($validated);
 
-        $this->categorizationService->categorize($food);
-        Cache::flush();
+        if (!$request->filled('category_id') && ($request->has('name') || $request->has('description'))) {
+            $this->categorizationService->categorize($food);
+        }
 
-        return response()->json($food->load('category'));
+        return response()->json([
+            'success' => true,
+            'data' => $food->load('category')
+        ]);
     }
-
-    /** Delete food */
     public function destroy($id)
     {
         $food = Food::findOrFail($id);
+
+        // Clean up image file
+        if ($food->image_path && !str_contains($food->image_path, 'placeholder')) {
+            $oldPath = str_replace('/storage/', '', $food->image_path);
+            Storage::disk('public')->delete($oldPath);
+        }
+
         $food->delete();
-
-        Cache::forget("food_similarity_{$food->id}");
-        Cache::forget('recommend_trending');
-
-        return response()->json(['message'=>'Deleted']);
-    }
-    public function categories()
-    {
-        return Category::where('is_active', true)
-            ->select('id', 'name', 'slug')
-            ->orderBy('name')
-            ->get();
+        return response()->json(['success' => true]);
     }
 
-    /** Low stock foods */
-    public function lowStock()
-    {
-        return Food::lowStock()
-            ->select('id','name','stock_quantity')
-            ->orderBy('stock_quantity')
-            ->paginate(20);
-    }
+public
+function categories()
+{
+    return Cache::remember('active_categories', 3600, fn() => Category::where('is_active', true)->select('id', 'name', 'slug')->get()
+    );
+}
 }

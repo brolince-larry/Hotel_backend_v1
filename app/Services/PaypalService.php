@@ -95,5 +95,26 @@ class PaypalService
 
         throw new \Exception('Approval link not found');
     }
+    public function captureOrder($paypalOrderId)
+    {
+        $token = $this->accessToken();
+
+        $response = Http::withToken($token)
+            ->withHeaders([
+                'Content-Type' => 'application/json',
+            ])
+            ->post($this->baseUrl . "/v2/checkout/orders/{$paypalOrderId}/capture");
+
+        logger('PayPal capture response', [
+            'status' => $response->status(),
+            'body' => $response->json(),
+        ]);
+
+        if (!$response->successful()) {
+            throw new \Exception('PayPal Capture Failed: ' . $response->body());
+        }
+
+        return $response->json();
+    }
 
 }

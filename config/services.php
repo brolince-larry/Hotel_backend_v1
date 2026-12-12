@@ -43,6 +43,17 @@ return [
         'consumer_secret' => env('MPESA_CONSUMER_SECRET'), // ⚠ must exist
     ],
 
+    'hotel' => [
+        'latitude' => env('HOTEL_LATITUDE', -1.2921),  // Nairobi CBD default
+        'longitude' => env('HOTEL_LONGITUDE', 36.8219),
+        'base_delivery_fee' => env('BASE_DELIVERY_FEE', 50.00),
+        'delivery_fee_per_km' => env('DELIVERY_FEE_PER_KM', 20.00),
+    ],
+
+    'mapbox' => [
+        'token' => env('MAPBOX_ACCESS_TOKEN'),
+    ],
+
 
 
 

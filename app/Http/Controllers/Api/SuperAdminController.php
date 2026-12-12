@@ -9,223 +9,254 @@ use App\Models\Order;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Http\JsonResponse;
 
 class SuperAdminController extends Controller
 {
-    /*
-    |--------------------------------------------------------------------------
-    | 👑 ADMIN MANAGEMENT
-    |--------------------------------------------------------------------------
-    */
 
-    // List all admins
-    public function admins()
+
+    public function admins(): JsonResponse
     {
+        // Only select needed columns for faster memory hydration
         return response()->json(
-            User::where('role','admin')->latest()->get()
+            User::where('role', 'admin')->select('id', 'name', 'email', 'created_at')->latest()->get()
         );
     }
 
-    // Search admins by name
-    public function searchAdmin(Request $request)
+    public function searchAdmin(Request $request): JsonResponse
     {
-        $search = $request->query('query','');
+        $search = $request->query('query', '');
 
         return response()->json(
-            User::where('role','admin')
-                ->where('name','LIKE', "%{$search}%")
+            User::where('role', 'admin')
+                ->where('name', 'LIKE', "%{$search}%")
+                ->select('id', 'name', 'email')
                 ->get()
         );
     }
 
-    // Create a new admin
-    public function storeAdmin(Request $request)
+    public function storeAdmin(Request $request): JsonResponse
     {
-        $request->validate([
-            'name'=>'required|string|max:255',
-            'email'=>'required|email|max:255|unique:users',
-            'password'=>'required|min:6|confirmed',
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'email' => 'required|email|unique:users,email',
+            'password' => 'required|min:6|confirmed',
         ]);
 
         $admin = User::create([
-            'name'=>$request->name,
-            'email'=>$request->email,
-            'password'=>Hash::make($request->password),
-            'role'=>'admin'
+            'name' => $validated['name'],
+            'email' => $validated['email'],
+            'password' => Hash::make($validated['password']),
+            'role' => 'admin'
         ]);
 
         return response()->json($admin, 201);
     }
 
-    // Update admin
-    public function updateAdmin(Request $request, User $user)
+    public function updateAdmin(Request $request, User $user): JsonResponse
     {
-        abort_if($user->role !== 'admin', 403,'Unauthorized');
+        abort_if($user->role !== 'superadmin', 403, 'Unauthorized');
 
-        $user->update($request->only('name','email'));
+        $user->update($request->only('name', 'email'));
 
-        if($request->password){
-            $user->update(['password'=>Hash::make($request->password)]);
+        if ($request->filled('password')) {
+            $user->update(['password' => Hash::make($request->password)]);
         }
 
         return response()->json($user);
     }
 
-    // Delete admin
-    public function destroyAdmin(User $user)
+    public function destroyAdmin(User $user): JsonResponse
     {
-        abort_if($user->role !== 'admin',403,'Unauthorized');
-
+        abort_if($user->role !== 'superadmin', 403, 'Unauthorized');
         $user->delete();
-
-        return response()->json(['message'=>'Admin deleted successfully']);
+        return response()->json(['message' => 'Admin deleted successfully']);
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | 👷 WORKER MANAGEMENT
-    |--------------------------------------------------------------------------
-    */
+    /**
+     * 👷 WORKER MANAGEMENT
+     */
 
-    // List all workers (paginated)
-    public function workers()
+    public function workers(): JsonResponse
     {
         return response()->json(
-            User::where('role','worker')
-                ->select('id','name','email','sector','created_at')
+            User::where('role', 'worker')
+                ->select('id', 'name', 'email', 'sector', 'created_at')
                 ->orderBy('sector')
                 ->paginate(20)
         );
     }
 
-    // Search worker by name/email/sector
-    public function searchWorker(Request $request)
+    public function searchWorker(Request $request): JsonResponse
     {
-        $query = $request->query('query','');
+        $query = $request->query('query', '');
 
         return response()->json(
-            User::where('role','worker')
-                ->where(function($q) use ($query){
-                    $q->where('name','LIKE',"%{$query}%")
-                        ->orWhere('email','LIKE',"%{$query}%")
-                        ->orWhere('sector','LIKE',"%{$query}%");
+            User::where('role', 'worker')
+                ->where(function ($q) use ($query) {
+                    $q->where('name', 'LIKE', "%{$query}%")
+                        ->orWhere('email', 'LIKE', "%{$query}%")
+                        ->orWhere('sector', 'LIKE', "%{$query}%");
+
                 })
+                ->select('id', 'name', 'email', 'sector', 'created_at')
                 ->orderBy('sector')
                 ->paginate(20)
         );
     }
 
-    // Update worker sector
-    public function updateWorker(Request $request, User $user)
+    public function updateWorker(Request $request, User $user): JsonResponse
     {
-        abort_if($user->role !== 'worker',403);
-
-        $request->validate([
-            'sector'=>'nullable|string|max:255'
-        ]);
-
-        $user->update($request->only('sector'));
-
+        abort_if($user->role !== 'worker', 403);
+        $user->update($request->validate(['sector' => 'nullable|string|max:255']));
         return response()->json($user);
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | 📊 ANALYTICS & DASHBOARD
-    |--------------------------------------------------------------------------
-    */
+    /**
+     * 📊 ANALYTICS & DASHBOARD
+     */
 
-    // Worker sector distribution (for Pie/Donut charts)
-    public function sectorDistribution()
+    public function sectorDistribution(): JsonResponse
     {
-        $total = User::where('role','worker')->count();
-
-        $data = User::where('role','worker')
-            ->select('sector', DB::raw('COUNT(*) as total'))
+        $data = User::where('role', 'worker')
+            ->select('sector', DB::raw('count(*) as total'))
             ->groupBy('sector')
-            ->get()
-            ->map(function($item) use ($total){
-                $item->percentage = $total > 0 ? round(($item->total/$total)*100,2):0;
-                return $item;
-            });
+            ->get();
+
+        $totalCount = $data->sum('total');
+
+        $data->transform(function ($item) use ($totalCount) {
+            $item->percentage = $totalCount > 0 ? round(($item->total / $totalCount) * 100, 2) : 0;
+            return $item;
+        });
 
         return response()->json($data);
     }
 
-    // Workforce growth (daily count for line chart)
-    public function workforceGrowth()
+    public function workforceGrowth(): JsonResponse
     {
+        // Using DATE() for grouping, ensure created_at is indexed for large datasets
         return response()->json(
-            User::where('role','worker')
-                ->selectRaw('DATE(created_at) as date, COUNT(*) as total')
-                ->groupBy(DB::raw('DATE(created_at)'))
+            User::where('role', 'worker')
+                ->selectRaw('DATE(created_at) as date, count(*) as total')
+                ->groupBy('date')
                 ->orderBy('date')
                 ->get()
         );
     }
 
-    // Most active workers (leaderboard)
-    public function mostActiveWorkers()
+    public function mostActiveWorkers(): JsonResponse
     {
         return response()->json(
-            ActivityLog::select('user_id', DB::raw('COUNT(*) as actions'))
+            ActivityLog::select('user_id', DB::raw('count(*) as actions'))
+                ->with('user:id,name,sector') // Eager load user to avoid N+1
                 ->groupBy('user_id')
                 ->orderByDesc('actions')
-                ->with('user:id,name,sector')
                 ->limit(10)
                 ->get()
         );
     }
 
-    // Cashier performance overview
-    public function cashierPerformance()
+    /**
+     * 💰 PERFORMANCE OPTIMIZED
+     * Replaced loop-based queries with a single Join/Group By query
+     */
+    public function cashierPerformance(): JsonResponse
     {
-        $workers = User::where('role','worker')
-            ->where('sector','cashier')
+        $performance = User::where('users.role', 'worker')
+            ->where('users.sector', 'cashier')
+            ->leftJoin('orders', 'users.id', '=', 'orders.handled_by')
+            ->select(
+                'users.id as worker_id',
+                'users.name',
+                DB::raw('count(orders.id) as total_orders'),
+                DB::raw('sum(CASE WHEN orders.payment_status = "paid" THEN orders.total_price ELSE 0 END) as total_cash')
+            )
+            ->groupBy('users.id', 'users.name')
             ->get();
 
-        $data = $workers->map(function($w){
-            $totalOrders = Order::where('handled_by',$w->id)->count();
-            $totalCash = Order::where('handled_by',$w->id)
-                ->where('payment_status','paid')
-                ->sum('total_price');
-
-            return [
-                'worker_id'=>$w->id,
-                'name'=>$w->name,
-                'total_orders'=>$totalOrders,
-                'total_cash'=>$totalCash
-            ];
-        });
-
-        return response()->json($data);
+        return response()->json($performance);
     }
 
-    // Cashier today performance
-    public function cashierToday()
+    public function cashierToday(): JsonResponse
     {
-        $workers = User::where('role','worker')
-            ->where('sector','cashier')
+        $today = now()->toDateString();
+
+        $performance = User::where('users.role', 'worker')
+            ->where('users.sector', 'cashier')
+            ->leftJoin('orders', function ($join) use ($today) {
+                $join->on('users.id', '=', 'orders.handled_by')
+                    ->whereDate('orders.created_at', $today);
+            })
+            ->select(
+                'users.id as worker_id',
+                'users.name',
+                DB::raw('count(orders.id) as today_orders'),
+                DB::raw('sum(CASE WHEN orders.payment_status = "paid" THEN orders.total_price ELSE 0 END) as today_cash')
+            )
+            ->groupBy('users.id', 'users.name')
             ->get();
 
-        $data = $workers->map(function($w){
-            $totalOrders = Order::where('handled_by',$w->id)
-                ->whereDate('created_at',today())
-                ->count();
+        return response()->json($performance);
+    }
+    /**
+     * 📅 YEARLY REVENUE & MONTHLY TRENDS
+     * Provides data for the Line Graph
+     */
+    public function yearlyRevenueTrend(): JsonResponse
+    {
+        $year = now()->year;
 
-            $totalCash = Order::where('handled_by',$w->id)
-                ->whereDate('created_at',today())
-                ->where('payment_status','paid')
-                ->sum('total_price');
+        $monthlyData = DB::table('payments')
+            ->whereYear('paid_at', $year)
+            ->where('status', 'paid')
+            ->selectRaw('
+                MONTH(paid_at) as month,
+                SUM(amount) as total
+            ')
+            ->groupBy('month')
+            ->orderBy('month')
+            ->get();
 
+        // Initialize all 12 months with 0 to ensure the graph isn't "broken"
+        $formatted = collect(range(1, 12))->map(function ($month) use ($monthlyData) {
+            $found = $monthlyData->firstWhere('month', $month);
             return [
-                'worker_id'=>$w->id,
-                'name'=>$w->name,
-                'today_orders'=>$totalOrders,
-                'today_cash'=>$totalCash
+                'month' => date('M', mktime(0, 0, 0, $month, 1)),
+                'total' => $found ? (float)$found->total : 0
             ];
         });
 
-        return response()->json($data);
+        return response()->json([
+            'year' => $year,
+            'total_yearly_revenue' => $formatted->sum('total'),
+            'months' => $formatted
+        ]);
+    }
+
+
+    public function paymentMethodAnalytics(): JsonResponse
+    {
+        $totalRevenue = DB::table('payments')
+            ->where('status', 'paid')
+            ->sum('amount');
+
+        $methods = DB::table('payments')
+            ->where('status', 'paid')
+            ->select('method', DB::raw('SUM(amount) as total'))
+            ->groupBy('method')
+            ->get()
+            ->map(function ($item) use ($totalRevenue) {
+                return [
+                    'method' => $item->method,
+                    'amount' => (float)$item->total,
+                    'percentage' => $totalRevenue > 0 ? round(($item->total / $totalRevenue) * 100, 2) : 0
+                ];
+            });
+
+        return response()->json([
+            'total_revenue' => $totalRevenue,
+            'distribution' => $methods
+        ]);
     }
 }

@@ -18,6 +18,7 @@ return new class extends Migration
             $table->string('transaction_id')->nullable()->index();
             $table->decimal('amount', 15, 2)->index();
             $table->json('meta_data')->nullable();
+            $table->string('status')->index()->nullable();
 
             $table->timestamp('paid_at')->nullable()->index();
 

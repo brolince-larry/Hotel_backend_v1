@@ -20,7 +20,7 @@ class MpesaService
         $this->callbackUrl = config('services.mpesa.callback_url');
     }
 
-    public function stkPush($phone, $amount, $orderId)
+    public function stkPush($phone, $amount, $orderNumber)
     {
         $timestamp = now()->format('YmdHis');
         $password = base64_encode($this->shortcode . $this->passkey . $timestamp);
@@ -35,7 +35,7 @@ class MpesaService
             "PartyB" => $this->shortcode,
             "PhoneNumber" => $phone,
             "CallBackURL" => $this->callbackUrl,
-            "AccountReference" => "ORDER-$orderId",
+            "AccountReference" => "ORDER-$orderNumber",
             "TransactionDesc" => "Order Payment"
         ];
 

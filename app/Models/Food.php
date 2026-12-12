@@ -26,7 +26,7 @@ class Food extends Model
         'image_path'
     ];
 
-    protected $appends = ['on_offer', 'discount_percentage'];
+    protected $appends = ['on_offer', 'discount_percentage', 'image_url'];
 
     public function getOnOfferAttribute()
     {
@@ -88,6 +88,25 @@ class Food extends Model
     public function similarities()
     {
         return $this->hasMany(FoodSimilarity::class);
+    }
+    public function getImageUrlAttribute(): string
+    {
+        if (!$this->image_path) {
+            // Use a reliable CDN fallback so your local missing files don't crash the browser
+            return 'https://ui-avatars.com/api/?name=Food&background=FF7A1A&color=fff';
+        }
+
+        if (filter_var($this->image_path, FILTER_VALIDATE_URL)) {
+            return $this->image_path;
+        }
+
+        // Clean the path to prevent double "storage/" prefixes
+        $path = ltrim($this->image_path, '/');
+        if (str_starts_with($path, 'storage/')) {
+            $path = str_replace('storage/', '', $path);
+        }
+
+        return asset('storage/' . $path);
     }
 
 }

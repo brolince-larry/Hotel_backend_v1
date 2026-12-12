@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\DeliveryController;
 use App\Http\Controllers\Api\ProfileController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\AuthController;
@@ -16,26 +17,28 @@ use App\Http\Controllers\Api\FoodController;
 |--------------------------------------------------------------------------
 */
 
-
-
 // Authentication
 Route::post('/login', [AuthController::class, 'login']);
 
-
 /*
 |--------------------------------------------------------------------------
-| PUBLIC CUSTOMER ROUTES
+| PUBLIC CUSTOMER ROUTES (Tracking & Ordering)
 |--------------------------------------------------------------------------
 */
 
 // Orders
-Route::post('orders', [OrderController::class, 'store']);
-Route::patch('orders/{order}/cancel', [OrderController::class, 'cancel']);
-Route::get('orders/track/{orderNumber}', [OrderController::class, 'track']);
+Route::post('/orders', [OrderController::class, 'store']);
+Route::get('/orders/{orderNumber}/status', [OrderController::class, 'checkStatus']);
+Route::patch('/orders/{orderNumber}/cancel', [OrderController::class, 'cancel']); // Using orderNumber for public cancel
+Route::get('/orders/track/{orderNumber}', [OrderController::class, 'track']);
+
+// Receipt Verification (Scanner endpoint)
+Route::get('/orders/verify/{orderNumber}', [OrderController::class, 'verifyReceipt'])
+    ->name('api.orders.verify')
+    ->middleware(['signed']);
 
 // Food Menu
 Route::prefix('foods')->group(function () {
-
     Route::get('/', [FoodController::class, 'index']);
     Route::get('/categories', [FoodController::class, 'categories']);
     Route::get('/trending', [FoodController::class, 'trending']);
@@ -45,7 +48,6 @@ Route::prefix('foods')->group(function () {
     Route::get('/{id}', [FoodController::class, 'show']);
 });
 
-
 /*
 |--------------------------------------------------------------------------
 | PAYMENT ROUTES
@@ -53,61 +55,64 @@ Route::prefix('foods')->group(function () {
 */
 
 Route::prefix('payments')->group(function () {
-
-    Route::post('/{order}', [PaymentController::class, 'pay']);
+    Route::post('/{order:order_number}/pay', [PaymentController::class, 'pay']);
     Route::post('cash/confirm/{order}', [PaymentController::class, 'confirmCash']);
-
     Route::post('mpesa/callback', [PaymentController::class, 'mpesaCallback']);
     Route::post('paypal/webhook', [PaymentController::class, 'paypalWebhook']);
-
-    Route::get('paypal/success', [PaymentController::class, 'paypalSuccess'])
-        ->name('paypal.success');
-
-    Route::get('paypal/cancel', [PaymentController::class, 'paypalCancel'])
-        ->name('paypal.cancel');
+    Route::get('paypal/success', [PaymentController::class, 'paypalSuccess'])->name('paypal.success');
+    Route::get('paypal/cancel', [PaymentController::class, 'paypalCancel'])->name('paypal.cancel');
 });
-
 
 /*
 |--------------------------------------------------------------------------
-| AUTHENTICATED ROUTES (Sanctum + Idle Timeout)
+| AUTHENTICATED ROUTES (Sanctum)
 |--------------------------------------------------------------------------
 */
 
 Route::middleware(['auth:sanctum', 'idle.logout'])->group(function () {
 
-    // Logout
     Route::post('auth/logout', [AuthController::class, 'logout']);
     Route::get('/profile', [ProfileController::class, 'profile']);
-
     Route::post('/profile/update', [ProfileController::class, 'update']);
-
     Route::post('/profile/change-password', [ProfileController::class, 'changePassword']);
 
-
     /*
     |--------------------------------------------------------------------------
-    | SHARED (ADMIN + SUPERADMIN)
+    | KITCHEN & RIDER (Delivery) ROUTES
     |--------------------------------------------------------------------------
     */
-
-    Route::get('workers', [AdminDashboardController::class, 'workers']);
-    Route::get('workers/distribution', [AdminDashboardController::class, 'workforceDistribution']);
-
-    Route::get('orders/statistics', [OrderController::class, 'statistics']);
-    Route::get('orders/sales-trend', [OrderController::class, 'salesTrend']);
-
     Route::get('kitchen/orders', [OrderController::class, 'kitchen']);
+
+    // Delivery / Mapbox Map endpoint for Riders
+    Route::get('rider/delivery-queue', [OrderController::class, 'deliveryQueue']);
+    Route::get('rider/order-location/{orderNumber}', [OrderController::class, 'getOrderLocation']);
+
     Route::patch('orders/{order}/status', [OrderController::class, 'updateStatus']);
     Route::patch('orders/{order}/paid', [OrderController::class, 'markPaid']);
-    Route::post('orders/{order}/cash-confirm', [PaymentController::class, 'confirmCash']);
-
 
     /*
     |--------------------------------------------------------------------------
-    | SUPER ADMIN
+    | CASHIER
     |--------------------------------------------------------------------------
     */
+    Route::prefix('cashier')->group(function () {
+        // Receipt generation
+        Route::get('/orders/{orderNumber}/receipt', [OrderController::class, 'downloadReceipt'])
+            ->name('api.orders.receipt');
+
+        Route::get('/dashboard', [CashierController::class, 'dashboard']);
+        Route::get('/orders', [CashierController::class, 'myOrders']);
+        Route::get('/orders/pending', [CashierController::class, 'pendingOrders']);
+        Route::put('/orders/{order}/status', [CashierController::class, 'updateOrderStatus']);
+        Route::put('/orders/{order}/undo', [CashierController::class, 'undoOrderStatus']);
+        Route::put('/orders/{order}/cash-payment', [CashierController::class, 'confirmCashPayment']);
+        Route::get('/orders/search', [CashierController::class, 'searchCustomer']);
+        Route::get('/revenue-trend', [CashierController::class, 'revenueTrend']);
+        Route::get('/orders/{order}/receipt', [CashierController::class, 'printReceipt']);
+        Route::get('cashier/delivered', [DeliveryController::class, 'delivered']);
+
+    });
+
 
     Route::prefix('superadmin')
         ->middleware('role:superadmin')
@@ -127,12 +132,14 @@ Route::middleware(['auth:sanctum', 'idle.logout'])->group(function () {
 
             // Cashier Performance
             Route::get('cashierPerformance', [SuperAdminController::class, 'cashierPerformance']);
-            Route::get('cashier/todayPerformance', [SuperAdminController::class, 'cashierToday']);
+            Route::get('cashier/today', [SuperAdminController::class, 'cashierToday']);
 
             // Analytics
             Route::get('analytics/sectors', [SuperAdminController::class, 'sectorDistribution']);
             Route::get('analytics/workforce-growth', [SuperAdminController::class, 'workforceGrowth']);
             Route::get('analytics/active-workers', [SuperAdminController::class, 'mostActiveWorkers']);
+            Route::get('analytics/revenue-trend', [SuperAdminController::class, 'yearlyRevenueTrend']);
+            Route::get('analytics/payment-methods', [SuperAdminController::class, 'paymentMethodAnalytics']);
         });
 
 
@@ -159,26 +166,17 @@ Route::middleware(['auth:sanctum', 'idle.logout'])->group(function () {
             Route::put('foods/{food}', [FoodController::class, 'update']);
             Route::delete('foods/{food}', [FoodController::class, 'destroy']);
         });
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | CASHIER
-    |--------------------------------------------------------------------------
-    */
-
-    Route::prefix('cashier')->group(function () {
-
-        Route::get('/dashboard', [CashierController::class, 'dashboard']);
-        Route::get('/orders', [CashierController::class, 'myOrders']);
-        Route::get('/orders/pending', [CashierController::class, 'pendingOrders']);
-
-        Route::put('/orders/{order}/status', [CashierController::class, 'updateOrderStatus']);
-        Route::put('/orders/{order}/undo', [CashierController::class, 'undoOrderStatus']);
-        Route::put('/orders/{order}/cash-payment', [CashierController::class, 'confirmCashPayment']);
-
-        Route::get('/customer/search', [CashierController::class, 'searchCustomer']);
-        Route::get('/revenue-trend', [CashierController::class, 'revenueTrend']);
-    });
+    Route::middleware(['auth:sanctum', 'role:worker'])
+        ->prefix('rider')
+        ->group(function () {
+            Route::get('stats',                   [DeliveryController::class, 'stats']); // Add this
+            Route::get('queue',                   [DeliveryController::class, 'queue']);
+            Route::get('active',                  [DeliveryController::class, 'active']);
+            Route::get('search',                  [DeliveryController::class, 'search']);
+            Route::patch('pick/{orderNumber}',    [DeliveryController::class, 'pick']);
+            Route::post('pick-multiple',         [DeliveryController::class, 'pick']);
+            Route::patch('arrived/{orderNumber}', [DeliveryController::class, 'arrived']);
+            Route::patch('complete/{orderNumber}',[DeliveryController::class, 'complete']);
+        });
 
 });

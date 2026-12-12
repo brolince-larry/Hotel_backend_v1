@@ -59,7 +59,7 @@ class OrderItem extends Model
     protected static function booted()
     {
         $recalculate = function ($item) {
-            $item->order?->totalPrice();
+            $item->order?->recalculateTotal();
         };
 
         static::created($recalculate);
